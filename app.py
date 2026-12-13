@@ -214,7 +214,7 @@ else:
         st.stop()
 
     llm = ChatOpenAI(
-        model_name="gpt-4o", 
+        model_name="gapgpt-deepseek-v4.1-flash", 
         openai_api_key=OPENAI_API_KEY, 
         base_url=BASE_URL,
         request_timeout=45
