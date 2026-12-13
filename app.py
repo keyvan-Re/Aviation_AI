@@ -213,11 +213,18 @@ else:
         st.error(f"Error loading vector database: {e}")
         st.stop()
 
+    # Chat model settings. They can differ from the embeddings/voice settings above.
+    # If CHAT_* values are not set, the app uses OPENAI_API_KEY / BASE_URL / gpt-4o as before.
+    CHAT_API_KEY = os.environ.get("CHAT_API_KEY") or OPENAI_API_KEY
+    CHAT_BASE_URL = os.environ.get("CHAT_BASE_URL") or BASE_URL
+    CHAT_MODEL = os.environ.get("CHAT_MODEL") or "gpt-4o"
+
     llm = ChatOpenAI(
-        model_name="gpt-4o", 
-        openai_api_key=OPENAI_API_KEY, 
-        base_url=BASE_URL,
-        request_timeout=45
+        model_name=CHAT_MODEL,
+        openai_api_key=CHAT_API_KEY,
+        base_url=CHAT_BASE_URL,
+        request_timeout=60,
+        max_retries=0,  # fail fast, so errors show in about a minute and not after several
     )
     openai_client = OpenAI(
         api_key=OPENAI_API_KEY, 
@@ -406,6 +413,7 @@ Standalone Question:"""
                                 search_query = standalone_result.content.strip()
                             except Exception as e:
                                 print(f"Condense question failed: {e}")
+                                st.warning(f"Could not rewrite the question (using the original): {e}")
 
                         try:
                             source_docs = retriever.invoke(search_query)
@@ -456,7 +464,7 @@ Helpful Answer in English:"""
                         result = llm.invoke(messages_to_send)
                         answer = result.content
                     except Exception as e:
-                        st.error(f"Server is not responding (LLM API Error): {e}")
+                        st.error(f"Server is not responding (LLM API Error) [model: {CHAT_MODEL}, address: {CHAT_BASE_URL}]: {e}")
                         st.stop()
                     
                     is_answer_found_in_sources = True
