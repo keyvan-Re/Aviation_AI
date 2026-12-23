@@ -241,6 +241,16 @@ else:
             embeddings,
             allow_dangerous_deserialization=True,
         )
+        # The saved index and the embedding model must make vectors of the same size.
+        index_dim = db.index.d
+        model_dim = len(embeddings.embed_query("dimension check"))
+        if index_dim != model_dim:
+            raise ValueError(
+                f"The saved index uses vectors of size {index_dim}, but the model "
+                f"{EMBEDDING_MODEL_NAME} makes vectors of size {model_dim}. "
+                "The index was built with a different model. Run create_db.py again "
+                "and upload the new my_vector_db folder."
+            )
         return db.as_retriever(search_kwargs={"k": 3})
 
     @st.cache_resource(show_spinner=False)
@@ -461,7 +471,7 @@ Standalone Question:"""
                         try:
                             source_docs = retriever.invoke(search_query)
                         except Exception as e:
-                            st.error(f"Connection to the server for document search was lost: {e}")
+                            st.error(f"Document search failed ({type(e).__name__}): {e!r}")
                             st.stop()
 
                         context_parts = []
