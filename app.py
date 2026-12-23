@@ -2,15 +2,18 @@ import sys
 import os
 import json
 import base64
-from openai import OpenAI
 import streamlit as st
 import streamlit.components.v1 as components  
 from langchain_community.vectorstores import FAISS
-from langchain_openai import OpenAIEmbeddings, ChatOpenAI
+from langchain_openai import ChatOpenAI
+from langchain_huggingface import HuggingFaceEmbeddings
 from langchain_classic.memory import ConversationBufferMemory
 from langchain_core.documents import Document
 from langchain_core.messages import HumanMessage
 from typing import List
+from pathlib import Path
+from io import BytesIO
+from faster_whisper import WhisperModel
 import auth
 
 print(">>> LOG: app.py execution started. Initializing...")
@@ -188,70 +191,92 @@ else:
                                 auth.delete_chat(chat_id)
                                 st.rerun()
     
-    OPENAI_API_KEY = os.environ.get("OPENAI_API_KEY")
-    BASE_URL = os.environ.get("BASE_URL")
-    
-    if not OPENAI_API_KEY or not BASE_URL:
-        st.error("FATAL ERROR: `OPENAI_API_KEY` or `BASE_URL` not found in environment variables.")
-        st.stop()
+    def get_setting(name, default=None):
+        """Read a setting from Streamlit secrets first, then environment variables."""
+        try:
+            value = st.secrets.get(name, None)
+        except Exception:
+            value = None
+        if value is None or value == "":
+            value = os.environ.get(name, default)
+        return value if value not in (None, "") else default
 
     st.title("✈️ Aviation AI Assistant")
 
-    @st.cache_resource
-    def load_vector_db():
-        embeddings = OpenAIEmbeddings(
-            openai_api_key=OPENAI_API_KEY, 
-            openai_api_base=BASE_URL,
-            request_timeout=30
+    REQUESTY_API_KEY = get_setting("REQUESTY_API_KEY")
+    REQUESTY_BASE_URL = get_setting(
+        "REQUESTY_BASE_URL", "https://router.requesty.ai/v1"
+    )
+    CHAT_MODEL = get_setting("CHAT_MODEL", "google/gemma-4-31b-it")
+
+    if not REQUESTY_API_KEY:
+        st.error(
+            "REQUESTY_API_KEY is missing. Add it to Streamlit Community Cloud "
+            "Settings > Secrets."
         )
-        db = FAISS.load_local("my_vector_db", embeddings, allow_dangerous_deserialization=True)
+        st.stop()
+
+    EMBEDDING_MODEL_NAME = "sentence-transformers/all-MiniLM-L6-v2"
+    APP_DIR = Path(__file__).resolve().parent
+    VECTOR_DB_DIR = APP_DIR / "my_vector_db"
+
+    @st.cache_resource(show_spinner="Loading local embedding model...")
+    def load_embedding_model():
+        return HuggingFaceEmbeddings(
+            model_name=EMBEDDING_MODEL_NAME,
+            model_kwargs={"device": "cpu"},
+            encode_kwargs={"normalize_embeddings": True},
+        )
+
+    @st.cache_resource(show_spinner="Loading aviation document index...")
+    def load_vector_db():
+        embeddings = load_embedding_model()
+        if not VECTOR_DB_DIR.exists():
+            raise FileNotFoundError(
+                f"FAISS index not found at {VECTOR_DB_DIR}. "
+                "Run create_db.py with the docs folder to build it."
+            )
+        db = FAISS.load_local(
+            str(VECTOR_DB_DIR),
+            embeddings,
+            allow_dangerous_deserialization=True,
+        )
         return db.as_retriever(search_kwargs={"k": 3})
+
+    @st.cache_resource(show_spinner=False)
+    def load_whisper_model():
+        # Loaded only when a user submits audio, not during normal app startup.
+        return WhisperModel(
+            "tiny",
+            device="cpu",
+            compute_type="int8",
+        )
+
+    def transcribe_audio(uploaded_audio):
+        audio_stream = BytesIO(uploaded_audio.getvalue())
+        model = load_whisper_model()
+        segments, _info = model.transcribe(
+            audio_stream,
+            beam_size=1,
+            vad_filter=True,
+        )
+        return " ".join(segment.text.strip() for segment in segments).strip()
 
     try:
         retriever = load_vector_db()
     except Exception as e:
-        st.error(f"Error loading vector database: {e}")
+        st.error(f"Error loading local FAISS database: {e}")
         st.stop()
 
-    # Chat model settings.
-    # Requesty is used for chat when REQUESTY_API_KEY is configured.
-    # Embeddings and speech-to-text continue using OPENAI_API_KEY / BASE_URL.
-    REQUESTY_API_KEY = os.environ.get("REQUESTY_API_KEY")
-    REQUESTY_BASE_URL = os.environ.get(
-        "REQUESTY_BASE_URL", "https://router.requesty.ai/v1"
-    )
-
-    CHAT_API_KEY = (
-        os.environ.get("CHAT_API_KEY")
-        or REQUESTY_API_KEY
-        or OPENAI_API_KEY
-    )
-    CHAT_BASE_URL = (
-        os.environ.get("CHAT_BASE_URL")
-        or (REQUESTY_BASE_URL if REQUESTY_API_KEY else BASE_URL)
-    )
-    CHAT_MODEL = (
-        os.environ.get("CHAT_MODEL")
-        or (
-            "google/gemma-4-31b-it"
-            if REQUESTY_API_KEY
-            else "gpt-4o"
-        )
-    )
-
+    # Remote generation only: Requesty handles chat and multimodal image input.
     llm = ChatOpenAI(
-        model_name=CHAT_MODEL,
-        openai_api_key=CHAT_API_KEY,
-        base_url=CHAT_BASE_URL,
+        model=CHAT_MODEL,
+        openai_api_key=REQUESTY_API_KEY,
+        base_url=REQUESTY_BASE_URL,
         request_timeout=60,
-        max_retries=0,  # fail fast, so errors show in about a minute and not after several
+        max_retries=0,
     )
-    openai_client = OpenAI(
-        api_key=OPENAI_API_KEY, 
-        base_url=BASE_URL,
-        timeout=30
-    )
-    
+
     memory = ConversationBufferMemory(memory_key="chat_history", return_messages=True, output_key="answer")
     
     db_messages = auth.get_chat_messages(st.session_state.current_chat_id)
@@ -356,12 +381,10 @@ else:
         elif recorded_audio:
             with st.spinner("🗣️ Transcribing voice..."):
                 try:
-                    recorded_audio.name = "audio.wav" 
-                    transcript = openai_client.audio.transcriptions.create(
-                        model="whisper-1",
-                        file=recorded_audio
-                    )
-                    final_prompt = transcript.text
+                    final_prompt = transcribe_audio(recorded_audio)
+                    if not final_prompt:
+                        st.warning("No speech was detected. Please try recording again.")
+                        st.stop()
                 except Exception as e:
                     st.error(f"Error converting speech to text. Please try again: {e}")
                     st.stop()
@@ -484,7 +507,7 @@ Helpful Answer in English:"""
                         result = llm.invoke(messages_to_send)
                         answer = result.content
                     except Exception as e:
-                        st.error(f"Server is not responding (LLM API Error) [model: {CHAT_MODEL}, address: {CHAT_BASE_URL}]: {e}")
+                        st.error(f"Server is not responding (LLM API Error) [model: {CHAT_MODEL}, address: {REQUESTY_BASE_URL}]: {e}")
                         st.stop()
                     
                     is_answer_found_in_sources = True
