@@ -13,6 +13,8 @@ from langchain_core.messages import HumanMessage
 from typing import List
 from pathlib import Path
 from io import BytesIO
+import wave
+import numpy as np
 from faster_whisper import WhisperModel
 import auth
 
@@ -263,10 +265,35 @@ else:
         )
 
     def transcribe_audio(uploaded_audio):
-        audio_stream = BytesIO(uploaded_audio.getvalue())
+        # Read the WAV recording with Python's own wave module and numpy,
+        # so the PyAV (av) package is not needed.
+        with wave.open(BytesIO(uploaded_audio.getvalue()), "rb") as wf:
+            channels = wf.getnchannels()
+            sample_width = wf.getsampwidth()
+            sample_rate = wf.getframerate()
+            frames = wf.readframes(wf.getnframes())
+
+        if sample_width != 2:
+            raise ValueError(
+                f"Unsupported audio format ({sample_width * 8}-bit). Expected a 16-bit WAV recording."
+            )
+
+        audio = np.frombuffer(frames, dtype=np.int16).astype(np.float32) / 32768.0
+        if channels > 1:
+            audio = audio.reshape(-1, channels).mean(axis=1)  # mix to mono
+        if sample_rate != 16000:
+            # Whisper needs 16 kHz audio: resample by simple interpolation.
+            new_len = int(len(audio) * 16000 / sample_rate)
+            audio = np.interp(
+                np.linspace(0, len(audio) - 1, new_len),
+                np.arange(len(audio)),
+                audio,
+            )
+        audio = np.ascontiguousarray(audio, dtype=np.float32)
+
         model = load_whisper_model()
         segments, _info = model.transcribe(
-            audio_stream,
+            audio,
             beam_size=1,
             vad_filter=True,
         )
