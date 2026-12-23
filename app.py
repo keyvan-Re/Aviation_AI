@@ -213,11 +213,31 @@ else:
         st.error(f"Error loading vector database: {e}")
         st.stop()
 
-    # Chat model settings. They can differ from the embeddings/voice settings above.
-    # If CHAT_* values are not set, the app uses OPENAI_API_KEY / BASE_URL / gpt-4o as before.
-    CHAT_API_KEY = os.environ.get("CHAT_API_KEY") or OPENAI_API_KEY
-    CHAT_BASE_URL = os.environ.get("CHAT_BASE_URL") or BASE_URL
-    CHAT_MODEL = os.environ.get("CHAT_MODEL") or "gpt-4o"
+    # Chat model settings.
+    # Requesty is used for chat when REQUESTY_API_KEY is configured.
+    # Embeddings and speech-to-text continue using OPENAI_API_KEY / BASE_URL.
+    REQUESTY_API_KEY = os.environ.get("REQUESTY_API_KEY")
+    REQUESTY_BASE_URL = os.environ.get(
+        "REQUESTY_BASE_URL", "https://router.requesty.ai/v1"
+    )
+
+    CHAT_API_KEY = (
+        os.environ.get("CHAT_API_KEY")
+        or REQUESTY_API_KEY
+        or OPENAI_API_KEY
+    )
+    CHAT_BASE_URL = (
+        os.environ.get("CHAT_BASE_URL")
+        or (REQUESTY_BASE_URL if REQUESTY_API_KEY else BASE_URL)
+    )
+    CHAT_MODEL = (
+        os.environ.get("CHAT_MODEL")
+        or (
+            "google/gemma-4-31b-it"
+            if REQUESTY_API_KEY
+            else "gpt-4o"
+        )
+    )
 
     llm = ChatOpenAI(
         model_name=CHAT_MODEL,
